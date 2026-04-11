@@ -41,6 +41,7 @@ local CFG = {
     render_distance = 4,
     evict_distance  = 6,
     flush_interval  = 200,
+    scan_rows_tick  = 4,
     version         = 1,
 }
 
@@ -116,13 +117,13 @@ local function getWeight(block)
     local w = WEIGHTS[block.name]
     if w == false then return nil end
     if w ~= nil   then return w   end
-    if block.is_liquid   then return 8  end
+    if block.is_liquid    then return 8   end
     if not block.is_solid then return nil end
     return 1
 end
 
-local CS  = CFG.chunk_size
-local CH  = CFG.chunk_height
+local CS = CFG.chunk_size
+local CH = CFG.chunk_height
 
 local function worldToChunk(x, y, z)
     return math.floor(x / CS), math.floor(y / CH), math.floor(z / CS)
@@ -245,6 +246,23 @@ local function getOrCreateChunk(location, cx, cy, cz)
     return hotChunks[k]
 end
 
+local function flushMerged(location)
+    local path  = locationFilePath(location)
+    local bytes = readBytes(path)
+
+    local merged = {}
+    if bytes then
+        merged = decodeAll(bytes)
+    end
+
+    for k, chunk in pairs(hotChunks) do
+        merged[k] = chunk
+    end
+
+    mkdirs(CACHE_DIR)
+    writeBytes(path, encodeAll(merged))
+end
+
 function pathcache.flush(location)
     local anyDirty = false
     for _, chunk in pairs(hotChunks) do
@@ -252,10 +270,7 @@ function pathcache.flush(location)
     end
     if not anyDirty then return end
 
-    local ok, err = pcall(function()
-        mkdirs(CACHE_DIR)
-        writeBytes(locationFilePath(location), encodeAll(hotChunks))
-    end)
+    local ok, err = pcall(flushMerged, location)
     if ok then
         for _, chunk in pairs(hotChunks) do chunk.dirty = false end
     else
@@ -275,18 +290,22 @@ function pathcache.evict(location, pcx, pcy, pcz)
     if evicted then pathcache.flush(location) end
 end
 
-function pathcache.scanChunk(location, cx, cy, cz)
-    local chunk   = getOrCreateChunk(location, cx, cy, cz)
-    local baseX   = cx * CS
-    local baseY   = cy * CH
-    local baseZ   = cz * CS
-    local changed = false
 
-    for lx = 0, CS - 1 do
+local scanQueue = {}
+
+local function stepScanJob(job)
+    local chunk  = getOrCreateChunk(job.location, job.cx, job.cy, job.cz)
+    local baseX  = job.cx * CS
+    local baseY  = job.cy * CH
+    local baseZ  = job.cz * CS
+    local changed = false
+    local endLX  = math.min(job.lx + CFG.scan_rows_tick - 1, CS - 1)
+
+    for lx = job.lx, endLX do
         for lz = 0, CS - 1 do
             for ly = 0, CH - 1 do
                 local wx, wy, wz = baseX+lx, baseY+ly, baseZ+lz
-                if not world.isBlockLoaded(wx, wy, wz) then goto continue end
+                if not world.isBlockLoaded(wx, wy, wz) then goto cont end
 
                 local block  = world.getBlockState(wx, wy, wz)
                 local weight = getWeight(block)
@@ -309,12 +328,19 @@ function pathcache.scanChunk(location, cx, cy, cz)
                     chunk.nodes[nk] = nil ; changed = true
                 end
 
-                ::continue::
+                ::cont::
             end
         end
     end
 
     if changed then chunk.dirty = true end
+
+    job.lx = endLX + 1
+    return job.lx >= CS
+end
+
+function pathcache.isChunkScanned(cx, cy, cz)
+    return hotChunks[chunkKey(cx, cy, cz)] ~= nil
 end
 
 function pathcache.getWeight(location, wx, wy, wz)
@@ -341,8 +367,8 @@ function pathcache.getNeighbours(location, wx, wy, wz)
     return out
 end
 
-local scanQueue  = {}
-local flushTimer = 0
+local flushTimer   = 0
+local scannedSet   = {}  -- chunkKey -> true so we don't re-queue already scanned chunks
 
 function pathcache.tick()
     local location       = player.getRawLocation() or "unknown"
@@ -356,14 +382,26 @@ function pathcache.tick()
         for dx = -rd, rd do
             for dz = -rd, rd do
                 for dy = -1, 1 do
-                    scanQueue[#scanQueue+1] = { cx=pcx+dx, cy=pcy+dy, cz=pcz+dz }
+                    local cx, cy, cz = pcx+dx, pcy+dy, pcz+dz
+                    local k = chunkKey(cx, cy, cz)
+                    if not scannedSet[k] then
+                        scanQueue[#scanQueue+1] = {
+                            cx=cx, cy=cy, cz=cz,
+                            location=location, lx=0
+                        }
+                        scannedSet[k] = true
+                    end
                 end
             end
         end
     end
 
-    local job = table.remove(scanQueue, 1)
-    if job then pcall(pathcache.scanChunk, location, job.cx, job.cy, job.cz) end
+    if #scanQueue > 0 then
+        local ok, done = pcall(stepScanJob, scanQueue[1])
+        if not ok or done then
+            table.remove(scanQueue, 1)
+        end
+    end
 
     flushTimer = flushTimer + 1
     if flushTimer >= CFG.flush_interval then
