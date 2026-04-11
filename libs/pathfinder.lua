@@ -19,6 +19,7 @@ local function heuristic(ax, ay, az, bx, by, bz)
     else
         verticalCost = (ay - by) * 2
     end
+    -- True Euclidean-like A* cost for proper line paths
     return (straight * 10 + diag * 14 + verticalCost) * 1.001
 end
 
@@ -173,9 +174,10 @@ function pathfinder.find(location, sx, sy, sz, ex, ey, ez, max_nodes)
                     end
                     
                     -- no diagonal corner cutting
-                    if d.dx ~= 0 and d.dz ~= 0 and d.dy == 0 then
-                        local w1 = getWeight(location, current.x+d.dx, current.y, current.z)
-                        local w2 = getWeight(location, current.x, current.y, current.z+d.dz)
+                    if d.dx ~= 0 and d.dz ~= 0 then
+                        local checkY = math.max(current.y, ny)
+                        local w1 = getWeight(location, current.x+d.dx, checkY, current.z)
+                        local w2 = getWeight(location, current.x, checkY, current.z+d.dz)
                         if not w1 and not w2 then
                             tg = math.huge 
                         elseif not w1 or not w2 then
