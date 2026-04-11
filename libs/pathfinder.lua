@@ -19,6 +19,7 @@ local function heuristic(ax, ay, az, bx, by, bz)
     else
         verticalCost = (ay - by) * 2
     end
+    -- True Euclidean-like A* cost for proper line paths
     return (straight * 10 + diag * 14 + verticalCost) * 1.001
 end
 
