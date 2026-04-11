@@ -315,13 +315,6 @@ local function walkTick()
     local hDist = math.sqrt(dx*dx + dz*dz)
 
     local lookDx, lookDy, lookDz = dx, dy, dz
-    local lookAheadIdx = math.min(state.widx + 2, #path)
-    if lookAheadIdx > state.widx and hDist < 1.5 then
-        local lt = path[lookAheadIdx]
-        lookDx = lt.x + 0.5 - pos.x
-        lookDy = (lt.y + 1) - pos.y
-        lookDz = lt.z + 0.5 - pos.z
-    end
 
     processRotation(lookDx, lookDy, lookDz, speed)
 
